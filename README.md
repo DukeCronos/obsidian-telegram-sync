@@ -1,6 +1,6 @@
 # Obsidian Telegram Sync (v2.0.0)
 
-**Author:** [DukeCronos](https://github.com/DukeCronos)  
+**Author:** [DukeCronos](https://github.com/DukeCronos)  and Gemmini
 **Version:** `2.0.0`
 
 A modernized fork of the Obsidian Telegram Sync plugin for transferring messages, links, formatting, and files from Telegram directly into your Obsidian vault — with native **MTProto proxy** support, **autonomous user-client syncing** (without requiring Bot API access), **persistent message deduplication**, and a clean, bloat-free UI.
