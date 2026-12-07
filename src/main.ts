@@ -34,6 +34,8 @@ import os from "os";
 import { clearCachedUnprocessedMessages, forwardUnprocessedMessages } from "./telegram/user/sync";
 import { decrypt, encrypt } from "./utils/crypto256";
 import { PinCodeModal } from "./settings/modals/PinCode";
+import type { ProxyInterface } from "telegram/network/connection/TCPMTProxy";
+import { SocksProxyAgent } from "socks-proxy-agent";
 
 // TODO LOW: add "connecting"
 export type ConnectionStatus = "connected" | "disconnected";
@@ -134,7 +136,8 @@ export default class TelegramSyncPlugin extends Plugin {
 				(!sessionType || sessionType == "bot") &&
 				!this.isBotConnected() &&
 				!this.checkingBotConnection &&
-				this.settings?.botToken
+				this.settings?.botToken &&
+				!(this.userConnected && this.settings.proxyEnabled)
 			) {
 				await this.initTelegram("bot");
 				needRestartInterval = true;
@@ -159,7 +162,7 @@ export default class TelegramSyncPlugin extends Plugin {
 	async processOldMessages() {
 		if (!this.time4processOldMessages) return;
 		if (!this.settings.processOldMessages) clearCachedUnprocessedMessages();
-		if (!this.userConnected || !this.settings.processOldMessages || !this.botUser) return;
+		if (!this.userConnected || !this.settings.processOldMessages) return;
 		try {
 			await forwardUnprocessedMessages(this);
 		} finally {
@@ -259,6 +262,66 @@ export default class TelegramSyncPlugin extends Plugin {
 		}
 
 		needToSaveSettings && (await this.saveSettings());
+	}
+
+	/**
+	 * Build a gramjs ProxyInterface from plugin settings.
+	 * MTProxy mode: native Telegram MTProto proxy (supports the dd-secret format).
+	 * SOCKS5 mode: standard SOCKS5 proxy passed to gramjs.
+	 * Returns undefined when proxy is disabled or misconfigured.
+	 */
+	buildGramjsProxy(): ProxyInterface | undefined {
+		const s = this.settings;
+		if (!s.proxyEnabled || !s.proxyHost || !s.proxyPort) return undefined;
+
+		if (s.proxyType === "MTProxy") {
+			if (!s.proxySecret) return undefined;
+			return {
+				ip: s.proxyHost,
+				port: s.proxyPort,
+				secret: s.proxySecret,
+				MTProxy: true,
+			} as ProxyInterface;
+		}
+
+		// SOCKS5
+		return {
+			ip: s.proxyHost,
+			port: s.proxyPort,
+			socksType: 5,
+		} as ProxyInterface;
+	}
+
+	/**
+	 * Build request options for node-telegram-bot-api.
+	 * When a proxy is configured, an agent created from the socks-proxy-agent
+	 * or https-proxy-agent package is injected so that all HTTPS calls to
+	 * api.telegram.org go through the proxy.
+	 *
+	 * For MTProxy type we use SOCKS5 for the Bot API connection (MTProxy is
+	 * a Telegram-level protocol that only works for MTProto connections).
+	 * The proxy host/port should point to a SOCKS5-capable server.
+	 *
+	 * Returns undefined when proxy is disabled or packages are unavailable.
+	 */
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	buildBotRequestOptions(): Record<string, any> | undefined {
+		const s = this.settings;
+		if (!s.proxyEnabled || !s.proxyHost || !s.proxyPort) return undefined;
+
+		if (s.proxyType === "socks5") {
+			try {
+				const agent = new SocksProxyAgent(`socks5://${s.proxyHost}:${s.proxyPort}`);
+				return { agent };
+			} catch (e) {
+				displayAndLog(this, `Failed to create proxy agent: ${e}`, 0);
+				return undefined;
+			}
+		}
+
+		// MTProxy is only used for MTProto (gramjs User mode).
+		// Bot API uses HTTPS and cannot connect through an MTProto proxy directly.
+		return undefined;
 	}
 
 	async getBotUser(): Promise<TelegramBot.User> {

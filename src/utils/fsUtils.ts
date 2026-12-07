@@ -87,6 +87,12 @@ export async function appendContentToNote(
 
 	let currentContent = "";
 	if (noteFile) currentContent = await vault.read(noteFile);
+
+	// Prevent duplicate entry if the exact new content is already in the note
+	if (currentContent && newContent && currentContent.includes(newContent.trim())) {
+		return;
+	}
+
 	let index = reversedOrder ? 0 : currentContent.length;
 	if (currentContent.length == 0 && !startLine) delimiter = "";
 	newContent = reversedOrder ? newContent + delimiter : delimiter + newContent;
@@ -125,16 +131,4 @@ function truncatePathComponents(filePath: string, maxLength = 200): string {
 	const truncatedPath = path.join(...truncatedComponents, truncatedFileName + parsedPath.ext);
 
 	return truncatedPath;
-}
-
-export async function replaceMainJs(vault: Vault, mainJs: Buffer | "main-prod.js") {
-	const mainJsPath = normalizePath(vault.configDir + "/plugins/telegram-sync/main.js");
-	const mainProdJsPath = normalizePath(vault.configDir + "/plugins/telegram-sync/main-prod.js");
-	if (mainJs instanceof Buffer) {
-		await vault.adapter.writeBinary(mainProdJsPath, await vault.adapter.readBinary(mainJsPath));
-		await vault.adapter.writeBinary(mainJsPath, mainJs);
-	} else {
-		if (!(await vault.adapter.exists(mainProdJsPath))) return;
-		await vault.adapter.writeBinary(mainJsPath, await vault.adapter.readBinary(mainProdJsPath));
-	}
 }

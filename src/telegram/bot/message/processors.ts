@@ -38,8 +38,24 @@ export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg:
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const mediaMessages: TelegramBot.Message[] = (msg as any).mediaMessages || [];
 
-	if (originalMsg) {
-		await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
+	if (originalMsg && plugin.isBotConnected()) {
+		try {
+			await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
+		} catch {
+			/* ignore */
+		}
+	}
+
+	// Persistently record processed message ID on disk to prevent duplicates
+	if (msg.message_id) {
+		plugin.settings.processedMessageIds = plugin.settings.processedMessageIds || [];
+		if (!plugin.settings.processedMessageIds.includes(msg.message_id)) {
+			plugin.settings.processedMessageIds.push(msg.message_id);
+			if (plugin.settings.processedMessageIds.length > 5000) {
+				plugin.settings.processedMessageIds = plugin.settings.processedMessageIds.slice(-5000);
+			}
+			await plugin.saveSettings();
+		}
 	}
 
 	const messageTime = unixTime2Date(msg.date);
@@ -48,31 +64,60 @@ export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg:
 
 	if (plugin.settings.deleteMessagesFromTelegram && originalMsg) {
 		await originalMsg.delete();
-	} else if (plugin.settings.deleteMessagesFromTelegram && hoursDifference <= 24) {
+	} else if (plugin.settings.deleteMessagesFromTelegram && hoursDifference <= 24 && plugin.isBotConnected()) {
 		for (const mediaMsg of mediaMessages) {
-			await plugin.bot.deleteMessage(mediaMsg.chat.id, mediaMsg.message_id);
+			try {
+				await plugin.bot.deleteMessage(mediaMsg.chat.id, mediaMsg.message_id);
+			} catch {
+				/* ignore */
+			}
 		}
-		await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
+		try {
+			await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
+		} catch {
+			/* ignore */
+		}
 	} else {
 		let needReply = true;
 		let errorMessage = "";
 
 		const emoticon = msg.edit_date ? emoticonProcessedEdited : emoticonProcessed;
-		// reacting by bot
-		try {
-			await enqueue(setReaction, plugin, msg, emoticon);
-			needReply = false;
-		} catch (e) {
-			errorMessage = `\n\nCan't "like" the message by bot, ${e}`;
+
+		// 1. React directly via MTProto User client (works without VPN over proxy)
+		if (originalMsg) {
+			try {
+				const { checkedClient } = await Client.checkUserService();
+				await checkedClient.invoke(
+					new Api.messages.SendReaction({
+						peer: originalMsg.peerId || (originalMsg as any).inputChat,
+						msgId: originalMsg.id,
+						reaction: [new Api.ReactionEmoji({ emoticon })],
+					}),
+				);
+				needReply = false;
+			} catch (e) {
+				console.log("Telegram Sync => Could not set reaction via GramJS MTProto:", e);
+			}
 		}
-		// reacting by user
-		try {
-			if (needReply && plugin.settings.telegramSessionType == "user" && plugin.botUser) {
+
+		// 2. React by bot if still needed and bot is connected
+		if (needReply && plugin.isBotConnected()) {
+			try {
+				await enqueue(setReaction, plugin, msg, emoticon);
+				needReply = false;
+			} catch (e) {
+				errorMessage = `\n\nCan't "like" the message by bot, ${e}`;
+			}
+		}
+
+		// 3. React by user helper if botUser was available
+		if (needReply && plugin.settings.telegramSessionType == "user" && plugin.botUser) {
+			try {
 				await enqueue(Client.sendReaction, plugin.botUser, msg, emoticon);
 				needReply = false;
+			} catch (e) {
+				errorMessage = `\n\nCan't "like" the message by user, ${e}`;
 			}
-		} catch (e) {
-			errorMessage = `\n\nCan't "like" the message by user, ${e}`;
 		}
 		const ok_msg = msg.edit_date ? "...🆗..." : "...✅...";
 		if (needReply && originalMsg) {
@@ -270,7 +315,6 @@ function prepareIfPath(isPath: boolean, value: string): string {
 }
 
 // Copy tab and blockquotes to every new line of {{content*}} or {{voiceTranscript*}} if they are placed in front of this variables.
-// https://github.com/soberhacker/obsidian-telegram-sync/issues/131
 function addLeadingForEveryLine(text: string, leadingChars?: string): string {
 	if (!leadingChars) return text;
 	return text

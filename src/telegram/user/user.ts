@@ -23,7 +23,7 @@ export async function connect(
 			await plugin.saveSettings();
 		}
 
-		await Client.init(newSessionId, sessionType, plugin.currentDeviceId);
+		await Client.init(newSessionId, sessionType, plugin.currentDeviceId, plugin.buildGramjsProxy());
 
 		if (sessionType == "user" && qrCodeContainer) {
 			await Client.signInAsUserWithQrCode(qrCodeContainer, password);
@@ -41,10 +41,13 @@ export async function connect(
 			return `Connection failed.\n${qrError}`;
 		}
 
-		if (plugin.userConnected && !sessionId) {
-			plugin.settings.telegramSessionId = newSessionId;
-			plugin.settings.telegramSessionType = sessionType;
-			await plugin.saveSettings();
+		if (plugin.userConnected) {
+			Client.startUserListener(plugin);
+			if (!sessionId) {
+				plugin.settings.telegramSessionId = newSessionId;
+				plugin.settings.telegramSessionType = sessionType;
+				await plugin.saveSettings();
+			}
 		}
 	} catch (error) {
 		if (!error.message.includes("API_ID_PUBLISHED_FLOOD")) {
@@ -63,6 +66,7 @@ export async function reconnect(plugin: TelegramSyncPlugin, displayError = false
 	try {
 		await Client.reconnect(false);
 		plugin.userConnected = await Client.isAuthorizedAsUser();
+		if (plugin.userConnected) Client.startUserListener(plugin);
 	} catch (error) {
 		plugin.userConnected = false;
 		if (displayError && plugin.isBotConnected() && plugin.settings.telegramSessionType == "user") {

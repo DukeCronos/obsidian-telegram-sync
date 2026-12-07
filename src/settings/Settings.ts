@@ -5,17 +5,10 @@ import { createProgressBar, updateProgressBar, deleteProgressBar, ProgressBarTyp
 import * as Client from "src/telegram/user/client";
 import { BotSettingsModal } from "./modals/BotSettings";
 import { UserLogInModal } from "./modals/UserLogin";
-import {
-	releaseVersion,
-	versionALessThanVersionB,
-	telegramChannelLink,
-	privacyPolicyLink,
-	insiderFeaturesLink,
-} from "release-notes.mjs";
+import { releaseVersion } from "release-notes.mjs";
 import { _15sec, _1sec, _5sec, displayAndLog, _day } from "src/utils/logUtils";
 import { getTopicId } from "src/telegram/bot/message/getters";
 import * as User from "../telegram/user/user";
-import { replaceMainJs } from "src/utils/fsUtils";
 import { KeysOfConnectionStatusIndicatorType } from "src/ConnectionStatusIndicator";
 import { enqueue } from "src/utils/queues";
 import {
@@ -58,7 +51,6 @@ export interface TelegramSyncSettings {
 	pluginVersion: string;
 	telegramSessionType: Client.SessionType;
 	telegramSessionId: number;
-	betaVersion: string;
 	connectionStatusIndicatorType: KeysOfConnectionStatusIndicatorType;
 	cacheCleanupAtStartup: boolean;
 	messageDistributionRules: MessageDistributionRule[];
@@ -68,6 +60,14 @@ export interface TelegramSyncSettings {
 	processOldMessagesSettings: ProcessOldMessagesSettings;
 	processOtherBotsMessages: boolean;
 	retryFailedMessagesProcessing: boolean;
+	// Proxy settings
+	proxyEnabled: boolean;
+	proxyHost: string;
+	proxyPort: number;
+	proxySecret: string; // MTProto proxy secret (hex, starts with dd... for dd-secrets)
+	proxyType: "MTProxy" | "socks5";
+	// Persistent deduplication
+	processedMessageIds: number[];
 	// add new settings above this line
 	topicNames: Topic[];
 }
@@ -82,7 +82,6 @@ export const DEFAULT_SETTINGS: TelegramSyncSettings = {
 	pluginVersion: "",
 	telegramSessionType: "bot",
 	telegramSessionId: Client.getNewSessionId(),
-	betaVersion: "",
 	connectionStatusIndicatorType: "CONSTANT",
 	cacheCleanupAtStartup: false,
 	messageDistributionRules: [createDefaultMessageDistributionRule()],
@@ -92,20 +91,26 @@ export const DEFAULT_SETTINGS: TelegramSyncSettings = {
 	processOldMessagesSettings: getDefaultProcessOldMessagesSettings(),
 	processOtherBotsMessages: false,
 	retryFailedMessagesProcessing: false,
+	// Proxy defaults
+	proxyEnabled: false,
+	proxyHost: "",
+	proxyPort: 443,
+	proxySecret: "",
+	proxyType: "MTProxy",
+	// Persistent deduplication
+	processedMessageIds: [],
 	// add new settings above this line
 	topicNames: [],
 };
 
 export class TelegramSyncSettingTab extends PluginSettingTab {
 	plugin: TelegramSyncPlugin;
-	subscribedOnInsiderChannel: boolean;
 	refreshValues: RefreshValues;
 	refreshIntervalId: NodeJS.Timer;
 
 	constructor(app: App, plugin: TelegramSyncPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
-		this.subscribedOnInsiderChannel = false;
 	}
 
 	async refresh() {
@@ -150,14 +155,12 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 		await this.addUser();
 		this.addAdvancedSettings();
 
+		new Setting(this.containerEl).setName("Old messages sync").setHeading();
+		await this.addProcessOldMessages();
+
 		new Setting(this.containerEl).setName("Message distribution rules").setHeading();
 		await this.addMessageDistributionRules();
 
-		new Setting(this.containerEl).setName("Insider features").setHeading();
-		this.subscribedOnInsiderChannel = await Client.subscribedOnInsiderChannel();
-		await this.addProcessOldMessages();
-		await this.addBetaRelease();
-		this.addTelegramChannel();
 		await this.setRefreshInterval();
 	}
 
@@ -171,24 +174,12 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 		versionContainer.style.display = "flex";
 		versionContainer.style.justifyContent = "space-between";
 		versionContainer.createSpan().createEl("h1", {
-			text: `Telegram Sync ${
-				versionALessThanVersionB(this.plugin.manifest.version, this.plugin.settings.betaVersion)
-					? this.plugin.settings.betaVersion
-					: releaseVersion
-			}`,
+			text: `Telegram Sync v${releaseVersion}`,
 		});
-
-		const privacyPolicyButton = versionContainer.createSpan().createEl("a", {
-			text: "Privacy Policy",
-			href: privacyPolicyLink,
-		});
-		privacyPolicyButton.style.fontSize = "0.75em";
-		privacyPolicyButton.style.color = "LightCoral";
-		privacyPolicyButton.style.textDecoration = "None";
 
 		this.containerEl.createEl("div", { text: "Created by " }).createEl("a", {
-			text: "soberhacker🍃🧘💻",
-			href: "https://github.com/soberhacker",
+			text: "DukeCronos",
+			href: "https://github.com/DukeCronos",
 		});
 
 		this.containerEl.createEl("br");
@@ -242,8 +233,8 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 
 	async addUser() {
 		const userSettings = new Setting(this.containerEl)
-			.setName("User (optionally)")
-			.setDesc("Connect your telegram user. It's required only for ")
+			.setName("User account (optional)")
+			.setDesc("Connect your Telegram user account for channel syncing, MTProto proxy and offline message processing.")
 			.addText(async (userStatus: TextComponent) => {
 				userStatus.setDisabled(true);
 				if (this.plugin.checkingUserConnection) {
@@ -288,12 +279,6 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 				});
 			});
 		}
-
-		// add link to authorized user features
-		userSettings.descEl.createEl("a", {
-			href: "https://github.com/soberhacker/obsidian-telegram-sync/blob/main/docs/Authorized%20User%20Features.md",
-			text: "a few secondary features",
-		});
 	}
 
 	addAdvancedSettings() {
@@ -379,64 +364,13 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 		});
 	}
 
-	async addBetaRelease() {
-		const disabled = !this.plugin.userConnected || !this.subscribedOnInsiderChannel;
-
-		const installed = "Installed\n\nRestart the plugin or Obsidian to apply the changes";
-
-		new Setting(this.containerEl)
-			.setName("Beta release")
-			.setDesc(
-				"Install the latest beta release to be among the first to try out new features. It will launch during the plugin's next load",
-			)
-			.addButton(async (btn) => {
-				btn.setDisabled(disabled);
-				btn.setTooltip("Install Beta Release");
-				btn.setWarning();
-				btn.setIcon("install");
-				btn.onClick(async () => {
-					const notice = new Notice("Downloading...", _day);
-					try {
-						const betaRelease = await Client.getLastBetaRelease(this.plugin.manifest.version);
-						notice.setMessage(`Installing...`);
-						await replaceMainJs(this.app.vault, betaRelease.mainJs);
-						this.plugin.settings.betaVersion = betaRelease.betaVersion;
-						await this.plugin.saveSettings();
-						notice.setMessage(installed);
-					} catch (e) {
-						notice.setMessage(e);
-					}
-				});
-			})
-			.addButton(async (btn) => {
-				btn.setTooltip("Return to production release");
-				btn.setIcon("undo-glyph");
-				btn.setDisabled(disabled);
-				btn.onClick(async () => {
-					if (!this.plugin.settings.betaVersion) {
-						new Notice(`You already have the production version of the plugin installed`, _5sec);
-						return;
-					}
-					const notice = new Notice("Installing...", _day);
-					try {
-						await replaceMainJs(this.app.vault, "main-prod.js");
-						this.plugin.settings.betaVersion = "";
-						await this.plugin.saveSettings();
-						notice.setMessage(installed);
-					} catch (e) {
-						notice.setMessage("Error during return to production release: " + e);
-					}
-				});
-			});
-	}
-
 	async addProcessOldMessages() {
-		const disabled = !this.plugin.userConnected || !this.subscribedOnInsiderChannel;
+		const disabled = !this.plugin.userConnected;
 
 		new Setting(this.containerEl)
 			.setName("Process old messages")
 			.setDesc(
-				"During the plugin loading, unprocessed messages that are older than 24 hours and are not accessible to the bot will be forwarded to the same chat using the connected user's account. This action will enable the bot to detect and process these messages",
+				"Sync missed and unread messages from channels and chats using the connected user account.",
 			)
 			.addButton((btn) => {
 				btn.setIcon("settings");
@@ -458,33 +392,6 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				});
 			});
-	}
-
-	addTelegramChannel() {
-		const telegramChannelSetting = new Setting(this.containerEl)
-			.setName("Telegram Sync Insider channel")
-			.setDesc(
-				"By connecting your user to the plugin and subscribing to our Telegram channel, you'll get access to the latest beta versions, several months ahead of public release, and unlock for free ",
-			)
-			.addButton((btn: ButtonComponent) => {
-				if (this.subscribedOnInsiderChannel) btn.setButtonText("Open");
-				else {
-					btn.setButtonText("Unlock Features for Free");
-					btn.setClass("mod-cta");
-				}
-				btn.onClick(async () => {
-					if (!this.subscribedOnInsiderChannel)
-						displayAndLog(
-							this.plugin,
-							"After channel subscription, connect your Telegram user (if not done) and refresh the plugin settings for insider features",
-						);
-					window.open(telegramChannelLink, "_blank");
-				});
-			});
-		telegramChannelSetting.descEl.createEl("a", {
-			href: insiderFeaturesLink,
-			text: "all insider features",
-		});
 	}
 
 	async storeTopicName(msg: TelegramBot.Message) {

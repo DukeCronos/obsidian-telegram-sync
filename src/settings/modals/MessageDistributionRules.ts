@@ -43,10 +43,6 @@ export class MessageDistributionRulesModal extends Modal {
 		this.contentEl.empty();
 		this.messageDistributionRulesDiv = this.contentEl.createDiv();
 		this.titleEl.setText(`${this.editing ? "Editing" : "Adding"} message distribution rule`);
-		new Setting(this.messageDistributionRulesDiv).descEl.createEl("a", {
-			text: "🗎 User guide",
-			href: "https://github.com/soberhacker/obsidian-telegram-sync/blob/main/docs/Template%20Variables%20List.md",
-		});
 	}
 
 	addMessageFilter() {
@@ -62,7 +58,7 @@ export class MessageDistributionRulesModal extends Modal {
 						this.messageDistributionRule.messageFilterConditions =
 							extractConditionsFromFilterQuery(filterQuery);
 					})
-					.setPlaceholder("example: {{topic=Notes}}{{user=soberhacker}}");
+					.setPlaceholder("example: {{topic=Notes}}{{user=DukeCronos}}");
 			});
 		setSettingStyles(setting);
 	}

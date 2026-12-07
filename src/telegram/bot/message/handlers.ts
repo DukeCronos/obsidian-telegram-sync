@@ -2,8 +2,6 @@
 import TelegramSyncPlugin from "../../../main";
 import TelegramBot from "node-telegram-bot-api";
 import { appendContentToNote, createFolderIfNotExist, defaultDelimiter, getUniqueFilePath } from "src/utils/fsUtils";
-import * as release from "../../../../release-notes.mjs";
-import { donationInlineKeyboard } from "./donation";
 import { SendMessageOptions } from "node-telegram-bot-api";
 import path from "path";
 import * as Client from "../../user/client";
@@ -55,8 +53,6 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 	const { fileObject, fileType } = getFileObject(msg);
 	// skip system messages
 
-	!isChannelPost && (await enqueue(ifNewReleaseThenShowChanges, plugin, msg));
-
 	if (!msg.text && !fileObject) {
 		displayAndLog(plugin, `System message skipped`, 0);
 		return;
@@ -68,7 +64,6 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 		}`;
 
 	// Skip processing if the message is a "/start" command
-	// https://github.com/soberhacker/obsidian-telegram-sync/issues/109
 	if (msg.text === "/start") {
 		return;
 	}
@@ -84,7 +79,7 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 	let msgText = (msg.text || msg.caption || fileInfo).replace("\n", "..");
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	if ((msg as any).userMsg) {
+	if ((msg as any).userMsg || (plugin.settings.processedMessageIds && plugin.settings.processedMessageIds.includes(msg.message_id))) {
 		displayAndLog(plugin, `Message skipped: already processed before!\n--- Message ---\n${msgText}\n<===`, 0);
 		return;
 	}
@@ -398,24 +393,4 @@ async function appendFileToNote(
 	);
 }
 
-// show changes about new release
-export async function ifNewReleaseThenShowChanges(plugin: TelegramSyncPlugin, msg: TelegramBot.Message) {
-	if (plugin.settings.pluginVersion == release.releaseVersion) return;
 
-	plugin.settings.pluginVersion = release.releaseVersion;
-	await plugin.saveSettings();
-
-	if (plugin.userConnected && (await Client.subscribedOnInsiderChannel())) return;
-
-	if (plugin.settings.pluginVersion && release.showNewFeatures) {
-		const options: SendMessageOptions = {
-			parse_mode: "HTML",
-			reply_markup: { inline_keyboard: donationInlineKeyboard },
-		};
-		await plugin.bot?.sendMessage(msg.chat.id, release.notes, options);
-	}
-
-	if (plugin.settings.pluginVersion && release.showBreakingChanges && !plugin.userConnected) {
-		await plugin.bot?.sendMessage(msg.chat.id, release.breakingChanges, { parse_mode: "HTML" });
-	}
-}

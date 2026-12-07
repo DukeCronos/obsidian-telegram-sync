@@ -1,5 +1,5 @@
 import { Api } from "telegram";
-import { checkUserService, clientUser, subscribedOnInsiderChannel } from "./client";
+import { checkUserService, clientUser } from "./client";
 import { getOffsetDate } from "src/utils/dateUtils";
 import TelegramSyncPlugin from "src/main";
 import { Dialog } from "telegram/tl/custom/dialog";
@@ -9,8 +9,9 @@ import TelegramBot from "node-telegram-bot-api";
 import { extractMediaId } from "../convertors/botFileToMessageMedia";
 import { getFileObject } from "../bot/message/getters";
 import { findUserMsg } from "../convertors/botMessageToClientMessage";
-import bigInt from "big-integer";
-import { getChat, getUser } from "../convertors/clientMessageToBotMessage";
+import { getChat, getUser, convertClientMsgToBotMsg } from "../convertors/clientMessageToBotMessage";
+import { handleMessage } from "../bot/message/handlers";
+import { enqueueByCondition } from "src/utils/queues";
 import { emoticonProcessed, emoticonProcessedEdited } from "./config";
 
 const defaultDaysLimit = 14;
@@ -55,29 +56,25 @@ export async function getChatsForSearch(plugin: TelegramSyncPlugin, offsetDays: 
 	const notice = new Notice(notification + progress, _day);
 	const { checkedClient } = await checkUserService();
 	const botUserName = plugin.botUser?.username;
-	if (!botUserName) {
-		notice.setMessage("Can't execute searching for chats because can't identify bot username");
-		return [];
-	}
 	let allDialogs: Dialog[] = [];
 	try {
 		allDialogs = await checkedClient.getDialogs({ limit: plugin.settings.processOldMessagesSettings.dialogsLimit });
 	} catch (e) {
-		notice.setMessage(`Search for "${botUserName}" in chats cancelled!\nError: ${JSON.stringify(e)}`);
+		notice.setMessage(`Search in chats cancelled!\nError: ${JSON.stringify(e)}`);
 	}
 	allDialogs = allDialogs.filter(
 		(dialog) =>
-			(!dialog.isUser || dialog.id?.toJSNumber() == plugin.botUser?.id) &&
+			(!dialog.isUser || !plugin.botUser || dialog.id?.toJSNumber() == plugin.botUser?.id) &&
 			dialog.date > getOffsetDate(offsetDays),
 	);
-	notification = `${notification}\n\n2 of 3\nFiltering chats by bot "${botUserName}"`;
+	notification = `${notification}\n\n2 of 3\nFiltering chats`;
 	const chatsForSearch: ChatForSearch[] = [];
 	for (const dialog of allDialogs) {
 		notice.setMessage(notification + progress);
 		progress = progress + ".";
 		const peer = dialog.inputEntity;
 		const dialogName = dialog.title || dialog.name || dialog.id?.toString() || peer.toString();
-		if (dialog.isUser) {
+		if (dialog.isUser || !botUserName) {
 			chatsForSearch.push({ name: dialogName, peer });
 			continue;
 		}
@@ -88,7 +85,10 @@ export async function getChatsForSearch(plugin: TelegramSyncPlugin, offsetDays: 
 				search: botUserName,
 			});
 		} catch (e) {
-			if (e instanceof Error && e.message.contains("CHAT_ADMIN_REQUIRED")) continue;
+			if (e instanceof Error && e.message.contains("CHAT_ADMIN_REQUIRED")) {
+				chatsForSearch.push({ name: dialogName, peer });
+				continue;
+			}
 			notice.setMessage(
 				`Search for ${botUserName} in ${dialogName} participants cancelled!\nError: ${JSON.stringify(e)}`,
 			);
@@ -101,14 +101,7 @@ export async function getChatsForSearch(plugin: TelegramSyncPlugin, offsetDays: 
 }
 
 export async function getUnprocessedMessages(plugin: TelegramSyncPlugin): Promise<Api.Message[]> {
-	const botId = plugin.botUser?.id;
-	if (!botId) {
-		displayAndLogError(
-			plugin,
-			new Error("Can't execute searching for old unprocessed messages because can't identify bot id"),
-		);
-		return [];
-	}
+	const botId = plugin.botUser?.id || 0;
 	const { checkedClient } = await checkUserService();
 	const oneDayAgo = getOffsetDate(1);
 	const processOldMessagesSettings = plugin.settings.processOldMessagesSettings;
@@ -140,15 +133,17 @@ export async function getUnprocessedMessages(plugin: TelegramSyncPlugin): Promis
 		}
 
 		messages = messages.filter((msg) => {
-			// filter messages available for bot if order is not important
-			if (msg.date > oneDayAgo && plugin.settings.parallelMessageProcessing) return false;
+			// Skip messages that were already processed before
+			if (processOldMessagesSettings.lastProcessingDate && msg.date <= processOldMessagesSettings.lastProcessingDate) {
+				return false;
+			}
 
 			// skip sync bot replies
 			if (msg.fromId && msg.fromId instanceof Api.PeerUser && msg.fromId.userId.toJSNumber() == botId)
 				return false;
 
 			if (!msg.reactions || msg.reactions.results.length == 0) return true;
-			// skip already processed messages
+			// skip already processed messages by reaction
 			const reactions = [{ userId: "-", reaction: "-" }];
 			if (msg.reactions.canSeeList)
 				msg.reactions.recentReactions?.forEach((r) => {
@@ -172,21 +167,18 @@ export async function getUnprocessedMessages(plugin: TelegramSyncPlugin): Promis
 
 			return true;
 		});
-		if (messages.find((msg) => msg.date <= oneDayAgo)) unprocessedMessages.push(...messages);
+		unprocessedMessages.push(...messages);
 	}
 	return unprocessedMessages;
 }
 
 export async function forwardUnprocessedMessages(plugin: TelegramSyncPlugin) {
 	const processOldMessagesSettings = plugin.settings.processOldMessagesSettings;
-	if (!(await subscribedOnInsiderChannel())) return;
 	if (processOldMessagesSettings.chatsForSearch.length == 0) {
 		displayAndLog(plugin, "Processing old messages is skipped because chats for search are not listed", 0);
 		return;
 	}
 	const nowDate = getOffsetDate();
-	const lastProcessingDate = processOldMessagesSettings.lastProcessingDate;
-	if (Math.abs(nowDate - lastProcessingDate) < _24hours) return;
 
 	cleanErrorCache();
 	stopUpdatingProcessingDate();
@@ -195,16 +187,20 @@ export async function forwardUnprocessedMessages(plugin: TelegramSyncPlugin) {
 	try {
 		for (const message of unprocessedMessages) {
 			try {
-				if (message.forward && message.forward.chatId && !message.forward._chat)
-					message.forward._chat = await message.forward.getChat();
-				const forwardedMessage = getFirstMessage(await message.forwardTo(message.inputChat || message.peerId));
+				const botMsg = convertClientMsgToBotMsg(message);
+				await enqueueByCondition(
+					!plugin.settings.parallelMessageProcessing,
+					handleMessage,
+					plugin,
+					botMsg,
+					message.post || false,
+				);
 				if (!errorCache) processOldMessagesSettings.lastProcessingDate = message.editDate || message.date;
-				cachedUnprocessedMessages.push({ original: message, forwarded: forwardedMessage });
 			} catch (e) {
 				displayAndLogError(
 					plugin,
 					e,
-					`Forwarding message "${message.message.slice(0, 100)}..." cancelled!`,
+					`Processing message "${message.message.slice(0, 100)}..." cancelled!`,
 					undefined,
 					undefined,
 					0,

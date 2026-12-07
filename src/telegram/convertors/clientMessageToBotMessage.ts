@@ -83,30 +83,43 @@ export function convertClientMsgToBotMsg(clientMsg: Api.Message): Message {
 	// _TODO convert reply_markup
 	//botMsg.reply_markup = clientMsg.replyMarkup;
 	// Converting entities
-	// _TODO caption_entities if message with file
 	if (clientMsg.entities) {
-		botMsg.entities = clientMsg.entities.map((entity) => {
-			const entityType: MessageEntityType =
-				entity instanceof Api.MessageEntityBold
-					? "bold"
-					: entity instanceof Api.MessageEntityItalic
-					  ? "italic"
-					  : entity instanceof Api.MessageEntityCode
-					    ? "code"
-					    : entity instanceof Api.MessageEntityPre
-					      ? "pre"
-					      : entity instanceof Api.MessageEntityTextUrl
-					        ? "text_link"
-					        : entity instanceof Api.MessageEntityUnderline
-					          ? "underline"
-					          : "bold";
+		const mappedEntities = clientMsg.entities.map((entity) => {
+			let entityType: MessageEntityType = "bold";
+			let url: string | undefined = undefined;
+
+			if (entity instanceof Api.MessageEntityBold) {
+				entityType = "bold";
+			} else if (entity instanceof Api.MessageEntityItalic) {
+				entityType = "italic";
+			} else if (entity instanceof Api.MessageEntityCode) {
+				entityType = "code";
+			} else if (entity instanceof Api.MessageEntityPre) {
+				entityType = "pre";
+			} else if (entity instanceof Api.MessageEntityTextUrl) {
+				entityType = "text_link";
+				url = (entity as Api.MessageEntityTextUrl).url;
+			} else if (entity instanceof Api.MessageEntityUrl) {
+				entityType = "url";
+			} else if (entity instanceof Api.MessageEntityUnderline) {
+				entityType = "underline";
+			} else if (entity instanceof Api.MessageEntityStrike) {
+				entityType = "strikethrough";
+			} else if (entity instanceof Api.MessageEntitySpoiler) {
+				entityType = "spoiler";
+			}
+
 			const messageEntity: MessageEntity = {
 				type: entityType,
 				offset: entity.offset,
 				length: entity.length,
+				...(url ? { url } : {}),
 			};
 			return messageEntity;
 		});
+
+		botMsg.entities = mappedEntities;
+		botMsg.caption_entities = mappedEntities;
 	}
 
 	// For forum-related fields, these might not be directly mappable.
@@ -114,21 +127,52 @@ export function convertClientMsgToBotMsg(clientMsg: Api.Message): Message {
 	botMsg.forum_topic_created = undefined;
 	botMsg.forum_topic_edited = undefined;
 
-	// More complex mappings
-	// _TODO finish convert of all missing fields
-	// botMsg.from = clientMsg.fromId ? { id: parseInt(clientMsg.fromId.toString(), 10) } : undefined;
-	// botMsg.document = clientMsg.document ? { file_id: clientMsg.document.id.toString() } : undefined;
-	// botMsg.reply_to_message = clientMsg.replyTo ? convertClientMsgToBotMsg(clientMsg.replyTo) : undefined;
-	botMsg.forward_date = clientMsg.date; // Assuming the date is the forward_date in gramJS
+	// Map sender / from
+	if (clientMsg.sender) {
+		const sender = getUser(clientMsg.sender);
+		if (sender) botMsg.from = sender;
+	} else if (clientMsg.fromId instanceof Api.PeerUser) {
+		botMsg.from = {
+			id: clientMsg.fromId.userId.toJSNumber(),
+			is_bot: false,
+			first_name: "User",
+		};
+	}
 
-	// Forwarding fields, placeholders, might require more API calls
+	// Map document
+	if (clientMsg.document instanceof Api.Document) {
+		botMsg.document = {
+			file_id: clientMsg.document.id.toString(),
+			file_unique_id: clientMsg.document.id.toString(),
+			file_size: clientMsg.document.size?.toJSNumber() || 0,
+			file_name: clientMsg.file?.name || "file",
+			mime_type: clientMsg.document.mimeType,
+		};
+	}
+
+	// Map photo
+	if (clientMsg.photo instanceof Api.Photo) {
+		botMsg.photo = [
+			{
+				file_id: clientMsg.photo.id.toString(),
+				file_unique_id: clientMsg.photo.id.toString(),
+				width: 0,
+				height: 0,
+			},
+		];
+	}
+
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	(botMsg as any).originalUserMsg = clientMsg;
+
+	botMsg.forward_date = clientMsg.date;
 	botMsg.forward_from = undefined;
 	botMsg.forward_from_chat = undefined;
 	botMsg.forward_from_message_id = undefined;
 	botMsg.forward_sender_name = clientMsg.postAuthor;
 	botMsg.forward_signature = undefined;
 	botMsg.media_group_id = clientMsg.groupedId?.toString();
-	botMsg.message_thread_id = undefined; // Not directly mappable
+	botMsg.message_thread_id = undefined;
 
 	return botMsg;
 }

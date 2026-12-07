@@ -1,19 +1,13 @@
-# vscode
-.vscode
+# Dependencies & local tools
+node_modules/
+node-portable/
 
-# npm
-node_modules
-
-# Don't include the compiled main.js file in the repo.
-# They should be uploaded to GitHub releases instead.
-main.js
-
-# Exclude sourcemaps
-*.map
-
-# obsidian
-data.json
-
-# Exclude macOS Finder (System Explorer) View States
+# Logs & OS files
+*.log
+npm-debug.log*
 .DS_Store
-.devcontainer/devcontainer.json
+Thumbs.db
+
+# Obsidian local workspace / plugin data
+.obsidian/
+data.json

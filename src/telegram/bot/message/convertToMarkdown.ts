@@ -47,6 +47,10 @@ export async function convertMessageTextToMarkdown(msg: TelegramBot.Message): Pr
 					updateEntitiesOffset(updatedEntities, entity, index, 1, entity.url.length + 3);
 				}
 				break;
+			case "spoiler":
+				entityText = `==${entityText}==`;
+				updateEntitiesOffset(updatedEntities, entity, index, 2, 2);
+				break;
 			default:
 				break;
 		}

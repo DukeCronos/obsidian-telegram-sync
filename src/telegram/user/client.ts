@@ -12,7 +12,13 @@ import { LogLevel, Logger } from "telegram/extensions/Logger";
 import { _1min, _5sec } from "src/utils/logUtils";
 import * as config from "./config";
 import bigInt from "big-integer";
-import { PromisedWebSockets } from "telegram/extensions";
+import { PromisedWebSockets, PromisedNetSockets } from "telegram/extensions";
+import type { ProxyInterface } from "telegram/network/connection/TCPMTProxy";
+import { NewMessage, NewMessageEvent } from "telegram/events";
+import { convertClientMsgToBotMsg } from "../convertors/clientMessageToBotMessage";
+import { handleMessage } from "../bot/message/handlers";
+import { enqueueByCondition } from "src/utils/queues";
+import TelegramSyncPlugin from "src/main";
 
 export type SessionType = "bot" | "user";
 
@@ -23,6 +29,7 @@ let _sessionId: number;
 export let clientUser: Api.User | undefined;
 let _voiceTranscripts: Map<string, string> | undefined;
 let lastReconnectTime = new Date();
+let _userListenerRegistered = false;
 
 const NotConnected = new Error("Can't connect to the Telegram Api");
 const NotAuthorized = new Error("Not authorized");
@@ -31,8 +38,6 @@ const NotAuthorizedAsUser = new Error("Not authorized as user. You have to conne
 export function getNewSessionId(): number {
 	return Number(formatDateTime(new Date(), "YYYYMMDDHHmmssSSS"));
 }
-
-export const insiderChannel = new Api.PeerChannel({ channelId: bigInt("1913400014") });
 
 // Stop the bot polling
 export async function stop() {
@@ -47,11 +52,12 @@ export async function stop() {
 		client = undefined;
 		_botToken = undefined;
 		_voiceTranscripts = undefined;
+		_userListenerRegistered = false;
 	}
 }
 
 // init and connect to Telegram Api
-export async function init(sessionId: number, sessionType: SessionType, deviceId: string) {
+export async function init(sessionId: number, sessionType: SessionType, deviceId: string, proxy?: ProxyInterface) {
 	if (!client || _sessionType !== sessionType || _sessionId !== sessionId) {
 		await stop();
 		const logger = new Logger(LogLevel.ERROR);
@@ -68,9 +74,10 @@ export async function init(sessionId: number, sessionType: SessionType, deviceId
 			connectionRetries: 10,
 			deviceModel: os.hostname() || os.type(),
 			appVersion: releaseVersion,
-			useWSS: true,
-			networkSocket: PromisedWebSockets,
+			useWSS: !proxy,
+			networkSocket: proxy ? PromisedNetSockets : PromisedWebSockets,
 			baseLogger: logger,
+			...(proxy ? { proxy } : {}),
 		});
 	}
 
@@ -88,7 +95,7 @@ export async function init(sessionId: number, sessionType: SessionType, deviceId
 				sessionType == "user" &&
 				!(e instanceof Error && e.message.includes("Could not find a matching Constructor ID"))
 			) {
-				await init(_sessionId, "bot", deviceId);
+				await init(_sessionId, "bot", deviceId, proxy);
 				throw new Error(`Login as user failed. Error: ${e}`);
 			} else throw e;
 		}
@@ -298,34 +305,26 @@ export async function transcribeAudio(
 	return transcribedAudio.text;
 }
 
-export async function subscribedOnInsiderChannel(): Promise<boolean> {
-	if (!client || !client.connected || _sessionType == "bot") return false;
-	try {
-		const { checkedClient } = await checkUserService();
-		const messages = await checkedClient.getMessages(insiderChannel, { limit: 1 });
-		return messages.length > 0;
-	} catch (e) {
-		return false;
-	}
-}
+export function startUserListener(plugin: TelegramSyncPlugin) {
+	if (!client || _userListenerRegistered) return;
+	_userListenerRegistered = true;
 
-export async function getLastBetaRelease(currentVersion: string): Promise<{ betaVersion: string; mainJs: Buffer }> {
-	const { checkedClient } = await checkUserService();
-	const messages = await checkedClient.getMessages(insiderChannel, {
-		limit: 10,
-		filter: new Api.InputMessagesFilterDocument(),
-		search: "-beta.",
-	});
-	if (messages.length == 0) throw new Error("No beta versions in Insider channel!");
-	const message = messages[0];
-	const match = message.message.match(/Obsidian Telegram Sync (\S+)/);
-	const betaVersion = match ? match[1] : "";
-	if (!betaVersion) throw new Error("Can't find the version label in the message: " + message.message);
-	if (versionALessThanVersionB(betaVersion, currentVersion))
-		throw new Error(
-			`The last beta version ${betaVersion} can't be installed because it less than current version ${currentVersion}!`,
-		);
-	const mainJs = (await messages[0].downloadMedia()) as Buffer;
-	if (!mainJs) throw new Error("Can't find main.js in the last 10 messages of Insider channel");
-	return { betaVersion: betaVersion, mainJs };
+	client.addEventHandler(async (event: NewMessageEvent) => {
+		try {
+			const clientMsg = event.message;
+			if (!clientMsg) return;
+			const botMsg = convertClientMsgToBotMsg(clientMsg);
+			const isChannel = clientMsg.post || false;
+			await enqueueByCondition(
+				!plugin.settings.parallelMessageProcessing,
+				handleMessage,
+				plugin,
+				botMsg,
+				isChannel,
+			);
+		} catch (e) {
+			console.error("Telegram Sync => User event handler error:", e);
+		}
+	}, new NewMessage({}));
+	console.log("Telegram Sync => User MTProto message listener active.");
 }

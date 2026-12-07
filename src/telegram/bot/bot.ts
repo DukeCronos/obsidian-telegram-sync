@@ -17,8 +17,16 @@ export async function connect(plugin: TelegramSyncPlugin) {
 			plugin.checkingBotConnection = false;
 			return;
 		}
-		// Create a new bot instance and start polling
-		plugin.bot = new TelegramBot(await enqueue(plugin, plugin.getBotToken));
+
+		// Build request options with optional proxy agent
+		const requestOptions = plugin.buildBotRequestOptions();
+
+		// Create a new bot instance
+		const token = await enqueue(plugin, plugin.getBotToken);
+		plugin.bot = requestOptions
+			? new TelegramBot(token, { request: requestOptions })
+			: new TelegramBot(token);
+
 		const bot = plugin.bot;
 		// Set connected flag to false and log errors when a polling error occurs
 		bot.on("polling_error", async (error: unknown) => {
