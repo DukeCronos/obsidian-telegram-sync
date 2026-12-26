@@ -25,7 +25,6 @@ import {
 } from "src/telegram/user/sync";
 import { AdvancedSettingsModal } from "./modals/AdvancedSettings";
 import { ProcessOldMessagesSettingsModal } from "./modals/ProcessOldMessagesSettings";
-import { getOffsetDate } from "src/utils/dateUtils";
 
 export interface Topic {
 	name: string;
@@ -386,10 +385,13 @@ export class TelegramSyncSettingTab extends PluginSettingTab {
 				toggle.setDisabled(disabled);
 				toggle.onChange(async (value) => {
 					if (!value) clearCachedUnprocessedMessages();
-					else this.plugin.settings.processOldMessagesSettings.lastProcessingDate = getOffsetDate();
 					this.plugin.settings.processOldMessages = value;
 
 					await this.plugin.saveSettings();
+					if (value && this.plugin.userConnected) {
+						this.plugin.time4processOldMessages = true;
+						enqueue(this.plugin, this.plugin.processOldMessages);
+					}
 				});
 			});
 	}

@@ -17487,14 +17487,14 @@ var require_node_gyp_build = __commonJS({
   "node_modules/node-gyp-build/node-gyp-build.js"(exports2, module2) {
     var fs = require("fs");
     var path4 = require("path");
-    var os3 = require("os");
+    var os2 = require("os");
     var runtimeRequire = typeof __webpack_require__ === "function" ? __non_webpack_require__ : require;
     var vars = process.config && process.config.variables || {};
     var prebuildsOnly = !!process.env.PREBUILDS_ONLY;
     var abi = process.versions.modules;
     var runtime = isElectron() ? "electron" : isNwjs() ? "node-webkit" : "node";
-    var arch = process.env.npm_config_arch || os3.arch();
-    var platform = process.env.npm_config_platform || os3.platform();
+    var arch = process.env.npm_config_arch || os2.arch();
+    var platform = process.env.npm_config_platform || os2.platform();
     var libc = process.env.LIBC || (isAlpine(platform) ? "musl" : "glibc");
     var armv = process.env.ARM_VERSION || (arch === "arm64" ? "8" : vars.arm_version) || "";
     var uv = (process.versions.uv || "").split(".")[0];
@@ -29465,8 +29465,8 @@ var require_os = __commonJS({
       return result;
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    var os3 = __importStar2(require("os"));
-    exports2.default = os3;
+    var os2 = __importStar2(require("os"));
+    exports2.default = os2;
   }
 });
 
@@ -53453,7 +53453,7 @@ var require_has_flag = __commonJS({
 var require_supports_color = __commonJS({
   "node_modules/supports-color/index.js"(exports2, module2) {
     "use strict";
-    var os3 = require("os");
+    var os2 = require("os");
     var tty = require("tty");
     var hasFlag = require_has_flag();
     var { env: env2 } = process;
@@ -53501,7 +53501,7 @@ var require_supports_color = __commonJS({
         return min;
       }
       if (process.platform === "win32") {
-        const osRelease = os3.release().split(".");
+        const osRelease = os2.release().split(".");
         if (Number(osRelease[0]) >= 10 && Number(osRelease[2]) >= 10586) {
           return Number(osRelease[2]) >= 14931 ? 3 : 2;
         }
@@ -97820,6 +97820,9 @@ function convertBotFileToMessageMedia(fileId, fileSize) {
   });
 }
 function extractMediaId(fileId) {
+  if (/^-?\d+$/.test(fileId)) {
+    return fileId;
+  }
   const decoded = rle_decode(b64_decode(fileId));
   const major = decoded[decoded.length - 1];
   const buffer = major < 4 ? decoded.slice(0, -1) : decoded.slice(0, -2);
@@ -98384,7 +98387,10 @@ function getChat(entity) {
 function convertClientMsgToBotMsg(clientMsg) {
   var _a, _b, _c, _d;
   const botChatType = getChatType(clientMsg.chat);
-  const botChat = { id: ((_a = clientMsg.chatId) == null ? void 0 : _a.toJSNumber()) || 0, type: botChatType };
+  const resolvedChat = clientMsg.chat ? getChat(clientMsg.chat) : void 0;
+  const botChat = resolvedChat || { id: ((_a = clientMsg.chatId) == null ? void 0 : _a.toJSNumber()) || 0, type: botChatType };
+  if (!botChat.id && clientMsg.chatId)
+    botChat.id = clientMsg.chatId.toJSNumber();
   const botMsg = { chat: botChat, date: clientMsg.date, message_id: clientMsg.id };
   botMsg.clientId = clientMsg.id;
   botMsg.text = clientMsg.message;
@@ -98831,29 +98837,30 @@ async function connect2(plugin) {
     bot.on("message", async (msg) => {
       await enqueueByCondition(!plugin.settings.parallelMessageProcessing, handleMessage, plugin, msg);
     });
-    try {
-      plugin.botUser = await bot.getMe();
-      plugin.lastPollingErrors = [];
-    } finally {
-      await bot.startPolling();
-    }
+    plugin.botUser = await bot.getMe();
+    plugin.lastPollingErrors = [];
+    await bot.startPolling();
     plugin.setBotStatus("connected");
     plugin.time4processOldMessages = true;
   } catch (error) {
-    if (!plugin.bot || !plugin.bot.isPolling()) {
-      plugin.setBotStatus("disconnected", error);
-    }
+    await disconnect2(plugin, error);
   } finally {
     plugin.checkingBotConnection = false;
   }
 }
-async function disconnect2(plugin) {
+async function disconnect2(plugin, error) {
   try {
-    plugin.bot && await plugin.bot.stopPolling();
+    if (plugin.bot) {
+      await Promise.race([
+        plugin.bot.stopPolling().catch(() => {
+        }),
+        new Promise((resolve) => setTimeout(resolve, 3e3))
+      ]);
+    }
   } finally {
     plugin.bot = void 0;
     plugin.botUser = void 0;
-    plugin.setBotStatus("disconnected");
+    plugin.setBotStatus("disconnected", error);
   }
 }
 async function handlePollingError(plugin, error) {
@@ -98915,16 +98922,11 @@ async function finalizeMessageProcessing(plugin, msg, error) {
   }
   const originalMsg = msg.originalUserMsg;
   const mediaMessages = msg.mediaMessages || [];
-  if (originalMsg && plugin.isBotConnected()) {
-    try {
-      await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
-    } catch (e) {
-    }
-  }
   if (msg.message_id) {
+    const msgKey = `${msg.chat.id}:${msg.message_id}`;
     plugin.settings.processedMessageIds = plugin.settings.processedMessageIds || [];
-    if (!plugin.settings.processedMessageIds.includes(msg.message_id)) {
-      plugin.settings.processedMessageIds.push(msg.message_id);
+    if (!plugin.settings.processedMessageIds.includes(msgKey)) {
+      plugin.settings.processedMessageIds.push(msgKey);
       if (plugin.settings.processedMessageIds.length > 5e3) {
         plugin.settings.processedMessageIds = plugin.settings.processedMessageIds.slice(-5e3);
       }
@@ -99277,7 +99279,8 @@ async function handleMessage(plugin, msg, isChannelPost = false) {
   }
   addOriginalUserMsg(msg);
   let msgText = (msg.text || msg.caption || fileInfo).replace("\n", "..");
-  if (msg.userMsg || plugin.settings.processedMessageIds && plugin.settings.processedMessageIds.includes(msg.message_id)) {
+  const msgKey = `${msg.chat.id}:${msg.message_id}`;
+  if (msg.userMsg || plugin.settings.processedMessageIds && plugin.settings.processedMessageIds.includes(msgKey)) {
     displayAndLog(plugin, `Message skipped: already processed before!
 --- Message ---
 ${msgText}
@@ -99388,7 +99391,8 @@ async function createNoteContent(plugin, notePath, msg, distributionRule, filesP
 }
 async function handleFiles(plugin, msg, distributionRule) {
   var _a;
-  if (!plugin.bot)
+  const hasUserMsg = Boolean(msg.originalUserMsg || msg.userMsg);
+  if (!plugin.bot && !hasUserMsg)
     return;
   let filePath = "";
   let telegramFileName = "";
@@ -99397,56 +99401,64 @@ async function handleFiles(plugin, msg, distributionRule) {
     const { fileType, fileObject } = getFileObject(msg);
     const fileObjectToUse = fileObject instanceof Array ? fileObject.pop() : fileObject;
     const fileId = fileObjectToUse.file_id;
+    const isNumericMediaId = /^-?\d+$/.test(fileId);
     telegramFileName = "file_name" in fileObjectToUse && fileObjectToUse.file_name || "";
     let fileByteArray;
-    try {
-      const fileLink = await plugin.bot.getFileLink(fileId);
-      const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
-      telegramFileName = telegramFileName || ((_a = fileLink == null ? void 0 : fileLink.split("/").pop()) == null ? void 0 : _a.replace(/file/, `${fileType}_${chatId}`)) || "";
-      const fileStream = plugin.bot.getFileStream(fileId);
-      const fileChunks = [];
-      if (!fileStream) {
-        return;
-      }
-      const totalBytes = fileObjectToUse.file_size;
-      let receivedBytes = 0;
-      let stage = 0;
-      const progressBarMessage = totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, "downloading" /* DOWNLOADING */) : void 0;
-      try {
-        for await (const chunk of fileStream) {
-          fileChunks.push(new Uint8Array(chunk));
-          receivedBytes += chunk.length;
-          stage = await updateProgressBar(
-            plugin.bot,
-            msg,
-            progressBarMessage,
-            totalBytes,
-            receivedBytes,
-            stage
-          );
-        }
-      } finally {
-        await deleteProgressBar(plugin.bot, msg, progressBarMessage);
-      }
-      fileByteArray = new Uint8Array(
-        fileChunks.reduce((acc, val) => {
-          acc.push(...val);
-          return acc;
-        }, [])
-      );
-    } catch (e) {
-      error = e;
+    const downloadViaUserClient = async () => {
       const media = await downloadMedia(
-        plugin.bot,
+        plugin.isBotConnected() ? plugin.bot : void 0,
         msg,
         fileId,
         fileObjectToUse.file_size,
         plugin.botUser
       );
-      fileByteArray = media instanceof Buffer ? media : Buffer.alloc(0);
       const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
       telegramFileName = telegramFileName || `${fileType}_${chatId}_${msg.message_id}`;
-      error = void 0;
+      return media instanceof Buffer ? media : Buffer.alloc(0);
+    };
+    if (hasUserMsg || isNumericMediaId || !plugin.bot) {
+      fileByteArray = await downloadViaUserClient();
+    } else {
+      try {
+        const fileLink = await plugin.bot.getFileLink(fileId);
+        const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
+        telegramFileName = telegramFileName || ((_a = fileLink == null ? void 0 : fileLink.split("/").pop()) == null ? void 0 : _a.replace(/file/, `${fileType}_${chatId}`)) || "";
+        const fileStream = plugin.bot.getFileStream(fileId);
+        const fileChunks = [];
+        if (!fileStream) {
+          return;
+        }
+        const totalBytes = fileObjectToUse.file_size;
+        let receivedBytes = 0;
+        let stage = 0;
+        const progressBarMessage = totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, "downloading" /* DOWNLOADING */) : void 0;
+        try {
+          for await (const chunk of fileStream) {
+            fileChunks.push(new Uint8Array(chunk));
+            receivedBytes += chunk.length;
+            stage = await updateProgressBar(
+              plugin.bot,
+              msg,
+              progressBarMessage,
+              totalBytes,
+              receivedBytes,
+              stage
+            );
+          }
+        } finally {
+          await deleteProgressBar(plugin.bot, msg, progressBarMessage);
+        }
+        fileByteArray = new Uint8Array(
+          fileChunks.reduce((acc, val) => {
+            acc.push(...val);
+            return acc;
+          }, [])
+        );
+      } catch (e) {
+        error = e;
+        fileByteArray = await downloadViaUserClient();
+        error = void 0;
+      }
     }
     telegramFileName = msg.document && msg.document.file_name || telegramFileName;
     const fileExtension = import_path3.default.extname(telegramFileName).replace(".", "") || (0, import_mime_types.extension)(fileObject.mime_type) || "file";
@@ -99596,7 +99608,7 @@ async function init(sessionId, sessionType, deviceId, proxy) {
     _sessionId = sessionId;
     _sessionType = sessionType;
     client = new import_telegram5.TelegramClient(session, dIipa, hsaHipa, {
-      connectionRetries: 10,
+      connectionRetries: 3,
       deviceModel: import_os.default.hostname() || import_os.default.type(),
       appVersion: releaseVersion,
       useWSS: !proxy,
@@ -99618,13 +99630,16 @@ async function init(sessionId, sessionType, deviceId, proxy) {
       else if (!clientUser && authorized)
         clientUser = await client.getMe();
     } catch (e) {
-      if (sessionType == "user" && !(e instanceof Error && e.message.includes("Could not find a matching Constructor ID"))) {
+      if (sessionType == "user" && client.connected && !(e instanceof Error && e.message.includes("Could not find a matching Constructor ID"))) {
         await init(_sessionId, "bot", deviceId, proxy);
         throw new Error(`Login as user failed. Error: ${e}`);
       } else
         throw e;
     }
   }
+}
+function isConnected() {
+  return Boolean(client == null ? void 0 : client.connected);
 }
 async function reconnect(checkInterval = true) {
   if (!client)
@@ -99721,14 +99736,23 @@ async function checkUserService() {
 async function downloadMedia(bot, botMsg, fileId, fileSize, botUser) {
   const checkedClient = await checkBotService();
   let stage = 0;
-  let message = void 0;
-  if (clientUser && botUser && await isAuthorizedAsUser()) {
+  let message = botMsg.originalUserMsg || botMsg.userMsg;
+  if (!message && clientUser && botUser && await isAuthorizedAsUser()) {
     const inputPeer = await getInputPeer(checkedClient, clientUser, botUser, botMsg);
     message = await getMessage(checkedClient, inputPeer, botMsg);
   }
-  const progressBarMessage = fileSize > _3MB ? await createProgressBar(bot, botMsg, "downloading" /* DOWNLOADING */) : void 0;
+  let progressBarMessage = void 0;
+  if (bot && fileSize > _3MB) {
+    try {
+      progressBarMessage = await createProgressBar(bot, botMsg, "downloading" /* DOWNLOADING */);
+    } catch (e) {
+      progressBarMessage = void 0;
+    }
+  }
   return await checkedClient.downloadMedia(message || convertBotFileToMessageMedia(fileId || "", fileSize), {
     progressCallback: async (receivedBytes, totalBytes) => {
+      if (!bot || !progressBarMessage)
+        return;
       stage = await updateProgressBar(
         bot,
         botMsg,
@@ -99741,7 +99765,10 @@ async function downloadMedia(bot, botMsg, fileId, fileSize, botUser) {
   }).then(async (data) => {
     return data;
   }).finally(async () => {
-    await deleteProgressBar(bot, botMsg, progressBarMessage);
+    if (bot && progressBarMessage) {
+      await deleteProgressBar(bot, botMsg, progressBarMessage).catch(() => {
+      });
+    }
   });
 }
 async function sendReaction(botUser, botMsg, emoticon) {
@@ -99913,9 +99940,7 @@ async function getUnprocessedMessages(plugin) {
   const { checkedClient } = await checkUserService();
   const oneDayAgo = getOffsetDate(1);
   const processOldMessagesSettings = plugin.settings.processOldMessagesSettings;
-  let offsetDate = getOffsetDate(processOldMessagesSettings.daysLimit);
-  if (processOldMessagesSettings.lastProcessingDate > offsetDate)
-    offsetDate = processOldMessagesSettings.lastProcessingDate;
+  const offsetDate = getOffsetDate(processOldMessagesSettings.daysLimit);
   const unprocessedMessages = [];
   for (const chat of processOldMessagesSettings.chatsForSearch) {
     let messages = [];
@@ -99941,9 +99966,6 @@ async function getUnprocessedMessages(plugin) {
     }
     messages = messages.filter((msg) => {
       var _a2;
-      if (processOldMessagesSettings.lastProcessingDate && msg.date <= processOldMessagesSettings.lastProcessingDate) {
-        return false;
-      }
       if (msg.fromId && msg.fromId instanceof import_telegram6.Api.PeerUser && msg.fromId.userId.toJSNumber() == botId)
         return false;
       if (!msg.reactions || msg.reactions.results.length == 0)
@@ -100867,6 +100889,10 @@ var ConnectionStatusIndicator = class {
     this.icon = this.plugin.addStatusBarItem();
     this.icon.id = "connection-status-indicator";
     (0, import_obsidian12.setIcon)(this.icon, "send");
+    this.icon.addEventListener("click", () => {
+      this.plugin.setRestartTelegramInterval(15e3);
+      enqueue(this.plugin, this.plugin.restartTelegram);
+    });
     this.label = this.icon.createEl("label");
     this.label.setAttr("for", "connection-status-indicator");
   }
@@ -101353,10 +101379,12 @@ var TelegramSyncSettingTab = class extends import_obsidian15.PluginSettingTab {
       toggle.onChange(async (value) => {
         if (!value)
           clearCachedUnprocessedMessages();
-        else
-          this.plugin.settings.processOldMessagesSettings.lastProcessingDate = getOffsetDate();
         this.plugin.settings.processOldMessages = value;
         await this.plugin.saveSettings();
+        if (value && this.plugin.userConnected) {
+          this.plugin.time4processOldMessages = true;
+          enqueue(this.plugin, this.plugin.processOldMessages);
+        }
       });
     });
   }
@@ -101398,7 +101426,6 @@ var TelegramSyncSettingTab = class extends import_obsidian15.PluginSettingTab {
 
 // src/main.ts
 var import_node_machine_id = __toESM(require_dist());
-var import_os2 = __toESM(require("os"));
 
 // src/utils/crypto256.ts
 var import_crypto4 = __toESM(require("crypto"));
@@ -101464,12 +101491,12 @@ var TelegramSyncPlugin = class extends import_obsidian16.Plugin {
       );
       return;
     }
+    if (!this.restartingIntervalId)
+      this.setRestartTelegramInterval(this.restartingIntervalTime);
     if (!initType || initType == "user")
       await connect(this, this.settings.telegramSessionType, this.settings.telegramSessionId);
     if (!initType || initType == "bot")
       await connect2(this);
-    if (!this.restartingIntervalId)
-      this.setRestartTelegramInterval(this.restartingIntervalTime);
     if (!this.processOldMessagesIntervalId) {
       this.setProcessOldMessagesInterval();
       this.time4processOldMessages = true;
@@ -101497,31 +101524,44 @@ var TelegramSyncPlugin = class extends import_obsidian16.Plugin {
     this.time4processOldMessages = false;
   }
   async restartTelegram(sessionType) {
-    var _a;
-    let needRestartInterval = false;
+    var _a, _b;
     try {
-      if ((!sessionType || sessionType == "user") && !this.userConnected && !this.checkingUserConnection && this.settings.telegramSessionType == "user") {
+      if (this.userConnected && !isConnected()) {
+        this.userConnected = false;
+      }
+      const needUser = (!sessionType || sessionType == "user") && !this.userConnected && !this.checkingUserConnection && this.settings.telegramSessionType == "user";
+      if (needUser) {
         await this.initTelegram("user");
-        needRestartInterval = true;
+        if (this.userConnected && this.time4processOldMessages) {
+          await this.processOldMessages();
+        }
       }
-      if ((!sessionType || sessionType == "bot") && !this.isBotConnected() && !this.checkingBotConnection && ((_a = this.settings) == null ? void 0 : _a.botToken) && !(this.userConnected && this.settings.proxyEnabled)) {
+      const needBot = (!sessionType || sessionType == "bot") && !this.isBotConnected() && !this.checkingBotConnection && ((_a = this.settings) == null ? void 0 : _a.botToken) && !(this.userConnected && this.settings.proxyEnabled);
+      if (needBot) {
         await this.initTelegram("bot");
-        needRestartInterval = true;
       }
-      if (needRestartInterval)
-        this.setRestartTelegramInterval(_15sec);
-      else if (this.bot && !sessionType && import_os2.default.type() == "Darwin" && this.isBotConnected()) {
-        try {
-          this.botUser = await this.bot.getMe();
-        } catch (e) {
-          this.setBotStatus("disconnected");
-          this.userConnected = false;
+      const stillDisconnected = this.settings.telegramSessionType == "user" && !this.userConnected || Boolean((_b = this.settings) == null ? void 0 : _b.botToken) && !(this.userConnected && this.settings.proxyEnabled) && !this.isBotConnected();
+      if (stillDisconnected) {
+        const nextInterval = this.restartingIntervalTime < _2min ? Math.min(this.restartingIntervalTime * 2, _2min) : _2min;
+        if (nextInterval !== this.restartingIntervalTime) {
+          this.setRestartTelegramInterval(nextInterval);
+        }
+      } else {
+        if (this.restartingIntervalTime !== _15sec) {
+          this.setRestartTelegramInterval(_15sec);
+        }
+        if (this.bot && !sessionType && this.isBotConnected()) {
+          try {
+            this.botUser = await this.bot.getMe();
+          } catch (e) {
+            this.setBotStatus("disconnected");
+            this.userConnected = false;
+          }
         }
       }
     } catch (e) {
-      this.setRestartTelegramInterval(
-        this.restartingIntervalTime < _2min ? this.restartingIntervalTime * 2 : this.restartingIntervalTime
-      );
+      const nextInterval = this.restartingIntervalTime < _2min ? Math.min(this.restartingIntervalTime * 2, _2min) : _2min;
+      this.setRestartTelegramInterval(nextInterval);
     }
   }
   async processOldMessages() {
@@ -101554,6 +101594,10 @@ var TelegramSyncPlugin = class extends import_obsidian16.Plugin {
     this.settingsTab = new TelegramSyncSettingTab(this.app, this);
     this.addSettingTab(this.settingsTab);
     hideMTProtoAlerts(this);
+    this.registerDomEvent(window, "online", () => {
+      this.setRestartTelegramInterval(_15sec);
+      enqueue(this, this.restartTelegram);
+    });
     this.app.workspace.onLayoutReady(async () => {
       enqueue(this, this.initTelegram);
     });

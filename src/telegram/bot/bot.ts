@@ -46,31 +46,31 @@ export async function connect(plugin: TelegramSyncPlugin) {
 		});
 
 		// Check if the bot is connected and set the connected flag accordingly
-		try {
-			plugin.botUser = await bot.getMe();
-			plugin.lastPollingErrors = [];
-		} finally {
-			await bot.startPolling();
-		}
+		plugin.botUser = await bot.getMe();
+		plugin.lastPollingErrors = [];
+		await bot.startPolling();
 		plugin.setBotStatus("connected");
 		plugin.time4processOldMessages = true;
 	} catch (error) {
-		if (!plugin.bot || !plugin.bot.isPolling()) {
-			plugin.setBotStatus("disconnected", error);
-		}
+		await disconnect(plugin, error);
 	} finally {
 		plugin.checkingBotConnection = false;
 	}
 }
 
 // Stop the bot polling
-export async function disconnect(plugin: TelegramSyncPlugin) {
+export async function disconnect(plugin: TelegramSyncPlugin, error?: Error) {
 	try {
-		plugin.bot && (await plugin.bot.stopPolling());
+		if (plugin.bot) {
+			await Promise.race([
+				plugin.bot.stopPolling().catch(() => {}),
+				new Promise((resolve) => setTimeout(resolve, 3000)),
+			]);
+		}
 	} finally {
 		plugin.bot = undefined;
 		plugin.botUser = undefined;
-		plugin.setBotStatus("disconnected");
+		plugin.setBotStatus("disconnected", error);
 	}
 }
 

@@ -132,6 +132,10 @@ export function convertBotFileToMessageMedia(fileId: string, fileSize: number): 
 
 // converting Telegram Bot Api file_id to Telegram Client Api media object
 export function extractMediaId(fileId: string): string {
+	// Messages converted from GramJS already store the numeric media ID in file_id
+	if (/^-?\d+$/.test(fileId)) {
+		return fileId;
+	}
 	const decoded = rle_decode(b64_decode(fileId));
 	const major = decoded[decoded.length - 1];
 	const buffer = major < 4 ? decoded.slice(0, -1) : decoded.slice(0, -2);

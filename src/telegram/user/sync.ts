@@ -105,9 +105,7 @@ export async function getUnprocessedMessages(plugin: TelegramSyncPlugin): Promis
 	const { checkedClient } = await checkUserService();
 	const oneDayAgo = getOffsetDate(1);
 	const processOldMessagesSettings = plugin.settings.processOldMessagesSettings;
-	let offsetDate = getOffsetDate(processOldMessagesSettings.daysLimit);
-	if (processOldMessagesSettings.lastProcessingDate > offsetDate)
-		offsetDate = processOldMessagesSettings.lastProcessingDate;
+	const offsetDate = getOffsetDate(processOldMessagesSettings.daysLimit);
 	const unprocessedMessages: Api.Message[] = [];
 	for (const chat of processOldMessagesSettings.chatsForSearch) {
 		let messages: Api.Message[] = [];
@@ -133,11 +131,6 @@ export async function getUnprocessedMessages(plugin: TelegramSyncPlugin): Promis
 		}
 
 		messages = messages.filter((msg) => {
-			// Skip messages that were already processed before
-			if (processOldMessagesSettings.lastProcessingDate && msg.date <= processOldMessagesSettings.lastProcessingDate) {
-				return false;
-			}
-
 			// skip sync bot replies
 			if (msg.fromId && msg.fromId instanceof Api.PeerUser && msg.fromId.userId.toJSNumber() == botId)
 				return false;

@@ -79,7 +79,11 @@ export async function handleMessage(plugin: TelegramSyncPlugin, msg: TelegramBot
 	let msgText = (msg.text || msg.caption || fileInfo).replace("\n", "..");
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	if ((msg as any).userMsg || (plugin.settings.processedMessageIds && plugin.settings.processedMessageIds.includes(msg.message_id))) {
+	const msgKey = `${msg.chat.id}:${msg.message_id}` as unknown as number;
+	if (
+		(msg as any).userMsg ||
+		(plugin.settings.processedMessageIds && plugin.settings.processedMessageIds.includes(msgKey))
+	) {
 		displayAndLog(plugin, `Message skipped: already processed before!\n--- Message ---\n${msgText}\n<===`, 0);
 		return;
 	}
@@ -203,7 +207,9 @@ export async function handleFiles(
 	msg: TelegramBot.Message,
 	distributionRule: MessageDistributionRule,
 ) {
-	if (!plugin.bot) return;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const hasUserMsg = Boolean((msg as any).originalUserMsg || (msg as any).userMsg);
+	if (!plugin.bot && !hasUserMsg) return;
 	let filePath = "";
 	let telegramFileName = "";
 	let error: Error | undefined = undefined;
@@ -214,64 +220,73 @@ export async function handleFiles(
 
 		const fileObjectToUse = fileObject instanceof Array ? fileObject.pop() : fileObject;
 		const fileId = fileObjectToUse.file_id;
+		const isNumericMediaId = /^-?\d+$/.test(fileId);
 		telegramFileName = ("file_name" in fileObjectToUse && fileObjectToUse.file_name) || "";
 		let fileByteArray: Uint8Array;
-		try {
-			const fileLink = await plugin.bot.getFileLink(fileId);
-			const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
-			telegramFileName =
-				telegramFileName || fileLink?.split("/").pop()?.replace(/file/, `${fileType}_${chatId}`) || "";
-			// TODO add bot file size limits to error "...file is too big..." (https://t.me/c/1536715535/1266)
-			const fileStream = plugin.bot.getFileStream(fileId);
-			const fileChunks: Uint8Array[] = [];
-
-			if (!fileStream) {
-				return;
-			}
-
-			const totalBytes = fileObjectToUse.file_size;
-			let receivedBytes = 0;
-
-			let stage = 0;
-			// show progress bar only if file size > 3MB
-			const progressBarMessage =
-				totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, ProgressBarType.DOWNLOADING) : undefined;
-			try {
-				for await (const chunk of fileStream) {
-					fileChunks.push(new Uint8Array(chunk));
-					receivedBytes += chunk.length;
-					stage = await updateProgressBar(
-						plugin.bot,
-						msg,
-						progressBarMessage,
-						totalBytes,
-						receivedBytes,
-						stage,
-					);
-				}
-			} finally {
-				await deleteProgressBar(plugin.bot, msg, progressBarMessage);
-			}
-
-			fileByteArray = new Uint8Array(
-				fileChunks.reduce<number[]>((acc, val) => {
-					acc.push(...val);
-					return acc;
-				}, []),
-			);
-		} catch (e) {
-			error = e;
+		const downloadViaUserClient = async (): Promise<Uint8Array> => {
 			const media = await Client.downloadMedia(
-				plugin.bot,
+				plugin.isBotConnected() ? plugin.bot : undefined,
 				msg,
 				fileId,
 				fileObjectToUse.file_size,
 				plugin.botUser,
 			);
-			fileByteArray = media instanceof Buffer ? media : Buffer.alloc(0);
 			const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
 			telegramFileName = telegramFileName || `${fileType}_${chatId}_${msg.message_id}`;
-			error = undefined;
+			return media instanceof Buffer ? media : Buffer.alloc(0);
+		};
+
+		if (hasUserMsg || isNumericMediaId || !plugin.bot) {
+			fileByteArray = await downloadViaUserClient();
+		} else {
+			try {
+				const fileLink = await plugin.bot.getFileLink(fileId);
+				const chatId = msg.chat.id < 0 ? msg.chat.id.toString().slice(4) : msg.chat.id.toString();
+				telegramFileName =
+					telegramFileName || fileLink?.split("/").pop()?.replace(/file/, `${fileType}_${chatId}`) || "";
+				// TODO add bot file size limits to error "...file is too big..." (https://t.me/c/1536715535/1266)
+				const fileStream = plugin.bot.getFileStream(fileId);
+				const fileChunks: Uint8Array[] = [];
+
+				if (!fileStream) {
+					return;
+				}
+
+				const totalBytes = fileObjectToUse.file_size;
+				let receivedBytes = 0;
+
+				let stage = 0;
+				// show progress bar only if file size > 3MB
+				const progressBarMessage =
+					totalBytes > _3MB ? await createProgressBar(plugin.bot, msg, ProgressBarType.DOWNLOADING) : undefined;
+				try {
+					for await (const chunk of fileStream) {
+						fileChunks.push(new Uint8Array(chunk));
+						receivedBytes += chunk.length;
+						stage = await updateProgressBar(
+							plugin.bot,
+							msg,
+							progressBarMessage,
+							totalBytes,
+							receivedBytes,
+							stage,
+						);
+					}
+				} finally {
+					await deleteProgressBar(plugin.bot, msg, progressBarMessage);
+				}
+
+				fileByteArray = new Uint8Array(
+					fileChunks.reduce<number[]>((acc, val) => {
+						acc.push(...val);
+						return acc;
+					}, []),
+				);
+			} catch (e) {
+				error = e;
+				fileByteArray = await downloadViaUserClient();
+				error = undefined;
+			}
 		}
 		telegramFileName = (msg.document && msg.document.file_name) || telegramFileName;
 		const fileExtension =

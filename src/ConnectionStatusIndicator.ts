@@ -1,5 +1,6 @@
 import { setIcon } from "obsidian";
 import TelegramSyncPlugin from "./main";
+import { enqueue } from "./utils/queues";
 
 export const connectionStatusIndicatorSettingName = "Connection status indicator";
 export enum ConnectionStatusIndicatorType {
@@ -25,6 +26,10 @@ export default class ConnectionStatusIndicator {
 		this.icon = this.plugin.addStatusBarItem();
 		this.icon.id = "connection-status-indicator";
 		setIcon(this.icon, "send");
+		this.icon.addEventListener("click", () => {
+			this.plugin.setRestartTelegramInterval(15000);
+			enqueue(this.plugin, this.plugin.restartTelegram);
+		});
 		this.label = this.icon.createEl("label");
 		this.label.setAttr("for", "connection-status-indicator");
 	}

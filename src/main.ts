@@ -30,7 +30,6 @@ import {
 	defaultNoteNameTemplate,
 	defaultTelegramFolder,
 } from "./settings/messageDistribution";
-import os from "os";
 import { clearCachedUnprocessedMessages, forwardUnprocessedMessages } from "./telegram/user/sync";
 import { decrypt, encrypt } from "./utils/crypto256";
 import { PinCodeModal } from "./settings/modals/PinCode";
@@ -80,13 +79,13 @@ export default class TelegramSyncPlugin extends Plugin {
 		// Uncomment timeout to debug if test during plugin loading
 		// await new Promise((resolve) => setTimeout(resolve, 3000));
 
+		// Ensure periodic reconnect timer is always active even if initial connect fails
+		if (!this.restartingIntervalId) this.setRestartTelegramInterval(this.restartingIntervalTime);
+
 		if (!initType || initType == "user")
 			await User.connect(this, this.settings.telegramSessionType, this.settings.telegramSessionId);
 
 		if (!initType || initType == "bot") await Bot.connect(this);
-
-		// restart telegram bot or user if needed
-		if (!this.restartingIntervalId) this.setRestartTelegramInterval(this.restartingIntervalTime);
 
 		// start processing old messages
 		if (!this.processOldMessagesIntervalId) {
@@ -120,42 +119,69 @@ export default class TelegramSyncPlugin extends Plugin {
 	}
 
 	async restartTelegram(sessionType?: Client.SessionType) {
-		let needRestartInterval = false;
 		try {
-			if (
+			// Detect silent MTProto disconnection (e.g. after sleep or network drop)
+			if (this.userConnected && !Client.isConnected()) {
+				this.userConnected = false;
+			}
+
+			const needUser =
 				(!sessionType || sessionType == "user") &&
 				!this.userConnected &&
 				!this.checkingUserConnection &&
-				this.settings.telegramSessionType == "user"
-			) {
+				this.settings.telegramSessionType == "user";
+
+			if (needUser) {
 				await this.initTelegram("user");
-				needRestartInterval = true;
+				if (this.userConnected && this.time4processOldMessages) {
+					await this.processOldMessages();
+				}
 			}
 
-			if (
+			const needBot =
 				(!sessionType || sessionType == "bot") &&
 				!this.isBotConnected() &&
 				!this.checkingBotConnection &&
 				this.settings?.botToken &&
-				!(this.userConnected && this.settings.proxyEnabled)
-			) {
+				!(this.userConnected && this.settings.proxyEnabled);
+
+			if (needBot) {
 				await this.initTelegram("bot");
-				needRestartInterval = true;
 			}
 
-			if (needRestartInterval) this.setRestartTelegramInterval(_15sec);
-			else if (this.bot && !sessionType && os.type() == "Darwin" && this.isBotConnected()) {
-				try {
-					this.botUser = await this.bot.getMe();
-				} catch {
-					this.setBotStatus("disconnected");
-					this.userConnected = false;
+			const stillDisconnected =
+				(this.settings.telegramSessionType == "user" && !this.userConnected) ||
+				(Boolean(this.settings?.botToken) &&
+					!(this.userConnected && this.settings.proxyEnabled) &&
+					!this.isBotConnected());
+
+			if (stillDisconnected) {
+				const nextInterval =
+					this.restartingIntervalTime < _2min
+						? Math.min(this.restartingIntervalTime * 2, _2min)
+						: _2min;
+				if (nextInterval !== this.restartingIntervalTime) {
+					this.setRestartTelegramInterval(nextInterval);
+				}
+			} else {
+				if (this.restartingIntervalTime !== _15sec) {
+					this.setRestartTelegramInterval(_15sec);
+				}
+				if (this.bot && !sessionType && this.isBotConnected()) {
+					try {
+						this.botUser = await this.bot.getMe();
+					} catch {
+						this.setBotStatus("disconnected");
+						this.userConnected = false;
+					}
 				}
 			}
 		} catch {
-			this.setRestartTelegramInterval(
-				this.restartingIntervalTime < _2min ? this.restartingIntervalTime * 2 : this.restartingIntervalTime,
-			);
+			const nextInterval =
+				this.restartingIntervalTime < _2min
+					? Math.min(this.restartingIntervalTime * 2, _2min)
+					: _2min;
+			this.setRestartTelegramInterval(nextInterval);
 		}
 	}
 
@@ -192,6 +218,11 @@ export default class TelegramSyncPlugin extends Plugin {
 		this.addSettingTab(this.settingsTab);
 
 		hideMTProtoAlerts(this);
+		// Reconnect immediately when OS network comes back online
+		this.registerDomEvent(window, "online", () => {
+			this.setRestartTelegramInterval(_15sec);
+			enqueue(this, this.restartTelegram);
+		});
 		// Initialize the Telegram bot when Obsidian layout is fully loaded
 		this.app.workspace.onLayoutReady(async () => {
 			enqueue(this, this.initTelegram);

@@ -71,7 +71,9 @@ export function getChat(entity: Entity): TelegramBot.Chat | undefined {
 // Mapping function
 export function convertClientMsgToBotMsg(clientMsg: Api.Message): Message {
 	const botChatType: TelegramBot.ChatType = getChatType(clientMsg.chat);
-	const botChat: TelegramBot.Chat = { id: clientMsg.chatId?.toJSNumber() || 0, type: botChatType };
+	const resolvedChat = clientMsg.chat ? getChat(clientMsg.chat) : undefined;
+	const botChat: TelegramBot.Chat = resolvedChat || { id: clientMsg.chatId?.toJSNumber() || 0, type: botChatType };
+	if (!botChat.id && clientMsg.chatId) botChat.id = clientMsg.chatId.toJSNumber();
 	const botMsg: Message = { chat: botChat, date: clientMsg.date, message_id: clientMsg.id };
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	(botMsg as any).clientId = clientMsg.id;

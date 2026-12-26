@@ -38,19 +38,12 @@ export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg:
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const mediaMessages: TelegramBot.Message[] = (msg as any).mediaMessages || [];
 
-	if (originalMsg && plugin.isBotConnected()) {
-		try {
-			await plugin.bot.deleteMessage(msg.chat.id, msg.message_id);
-		} catch {
-			/* ignore */
-		}
-	}
-
-	// Persistently record processed message ID on disk to prevent duplicates
+	// Persistently record processed message ID on disk to prevent duplicates (scoped by chat.id)
 	if (msg.message_id) {
+		const msgKey = `${msg.chat.id}:${msg.message_id}` as unknown as number;
 		plugin.settings.processedMessageIds = plugin.settings.processedMessageIds || [];
-		if (!plugin.settings.processedMessageIds.includes(msg.message_id)) {
-			plugin.settings.processedMessageIds.push(msg.message_id);
+		if (!plugin.settings.processedMessageIds.includes(msgKey)) {
+			plugin.settings.processedMessageIds.push(msgKey);
 			if (plugin.settings.processedMessageIds.length > 5000) {
 				plugin.settings.processedMessageIds = plugin.settings.processedMessageIds.slice(-5000);
 			}

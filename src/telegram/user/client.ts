@@ -71,7 +71,7 @@ export async function init(sessionId: number, sessionType: SessionType, deviceId
 		_sessionId = sessionId;
 		_sessionType = sessionType;
 		client = new TelegramClient(session, config.dIipa, config.hsaHipa, {
-			connectionRetries: 10,
+			connectionRetries: 3,
 			deviceModel: os.hostname() || os.type(),
 			appVersion: releaseVersion,
 			useWSS: !proxy,
@@ -93,6 +93,7 @@ export async function init(sessionId: number, sessionType: SessionType, deviceId
 		} catch (e) {
 			if (
 				sessionType == "user" &&
+				client.connected &&
 				!(e instanceof Error && e.message.includes("Could not find a matching Constructor ID"))
 			) {
 				await init(_sessionId, "bot", deviceId, proxy);
@@ -100,6 +101,10 @@ export async function init(sessionId: number, sessionType: SessionType, deviceId
 			} else throw e;
 		}
 	}
+}
+
+export function isConnected(): boolean {
+	return Boolean(client?.connected);
 }
 
 export async function reconnect(checkInterval = true): Promise<boolean> {
@@ -200,7 +205,7 @@ export async function checkUserService(): Promise<{ checkedClient: TelegramClien
 
 // download files > 20MB
 export async function downloadMedia(
-	bot: TelegramBot,
+	bot: TelegramBot | undefined,
 	botMsg: TelegramBot.Message,
 	fileId: string,
 	fileSize: number,
@@ -210,17 +215,25 @@ export async function downloadMedia(
 
 	// user clients needs different file id
 	let stage = 0;
-	let message: Api.Message | undefined = undefined;
-	if (clientUser && botUser && (await isAuthorizedAsUser())) {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	let message: Api.Message | undefined = (botMsg as any).originalUserMsg || (botMsg as any).userMsg;
+	if (!message && clientUser && botUser && (await isAuthorizedAsUser())) {
 		const inputPeer = await getInputPeer(checkedClient, clientUser, botUser, botMsg);
 		message = await getMessage(checkedClient, inputPeer, botMsg);
 	}
 
-	const progressBarMessage =
-		fileSize > _3MB ? await createProgressBar(bot, botMsg, ProgressBarType.DOWNLOADING) : undefined;
+	let progressBarMessage: TelegramBot.Message | undefined = undefined;
+	if (bot && fileSize > _3MB) {
+		try {
+			progressBarMessage = await createProgressBar(bot, botMsg, ProgressBarType.DOWNLOADING);
+		} catch {
+			progressBarMessage = undefined;
+		}
+	}
 	return await checkedClient
 		.downloadMedia(message || convertBotFileToMessageMedia(fileId || "", fileSize), {
 			progressCallback: async (receivedBytes, totalBytes) => {
+				if (!bot || !progressBarMessage) return;
 				stage = await updateProgressBar(
 					bot,
 					botMsg,
@@ -235,7 +248,9 @@ export async function downloadMedia(
 			return data;
 		})
 		.finally(async () => {
-			await deleteProgressBar(bot, botMsg, progressBarMessage);
+			if (bot && progressBarMessage) {
+				await deleteProgressBar(bot, botMsg, progressBarMessage).catch(() => {});
+			}
 		});
 }
 
