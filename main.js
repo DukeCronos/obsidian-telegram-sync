@@ -98917,10 +98917,10 @@ async function finalizeMessageProcessing(plugin, msg, error) {
   var _a;
   if (error)
     await displayAndLogError(plugin, error, "", "", msg, _5sec);
-  if (error || !plugin.bot) {
+  const originalMsg = msg.originalUserMsg;
+  if (error || !plugin.bot && !originalMsg && !plugin.userConnected) {
     return;
   }
-  const originalMsg = msg.originalUserMsg;
   const mediaMessages = msg.mediaMessages || [];
   if (msg.message_id) {
     const msgKey = `${msg.chat.id}:${msg.message_id}`;

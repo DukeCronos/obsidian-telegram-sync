@@ -30,11 +30,11 @@ import { emoticonProcessed, emoticonProcessedEdited } from "src/telegram/user/co
 // Delete a message or send a confirmation reply based on settings and message age
 export async function finalizeMessageProcessing(plugin: TelegramSyncPlugin, msg: TelegramBot.Message, error?: Error) {
 	if (error) await displayAndLogError(plugin, error, "", "", msg, _5sec);
-	if (error || !plugin.bot) {
-		return;
-	}
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const originalMsg: Api.Message | undefined = (msg as any).originalUserMsg;
+	if (error || (!plugin.bot && !originalMsg && !plugin.userConnected)) {
+		return;
+	}
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const mediaMessages: TelegramBot.Message[] = (msg as any).mediaMessages || [];
 
